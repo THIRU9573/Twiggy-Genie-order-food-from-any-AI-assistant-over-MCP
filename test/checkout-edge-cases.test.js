@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { start } from '../src/server.js';
+
+const profile = { diet: 'veg', city: 'Bengaluru', address: 'Test delivery address', allergens: ['peanut'], budget: 500 };
+
+function request(app, path, { body, token } = {}) {
+  return fetch(new URL(path, app.url), {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      ...(token && { Authorization: `Bearer ${token}` })
+    },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+}
+
+async function json(app, path, options, status = 200) {
+  const response = await request(app, path, options);
+  assert.equal(response.status, status, path);
+  return response.json();
+}
+
+async function testToken(app) {
+  const { token } = await json(app, '/api/eval/token', { body: profile }, 201);
+  return token;
+}
+
+async function chat(app, token, message) {
+  const response = await request(app, '/api/chat', { body: { message }, token });
+  assert.equal(response.status, 200);
+  const events = (await response.text()).split('\n')
+    .filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  const replies = events.filter(event => event.type === 'reply');
+  assert.equal(replies.length, 1);
+  return replies[0];
+}
+
+test('simultaneous checkout requests cannot place two orders from one cart', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app);
+  await json(app, '/api/cart', { token, body: { dish_id: 'D0001' } });
+  const preview = await json(app, '/api/orders/preview', { token, body: {} });
+  const checkout = { token, body: { confirmation_id: preview.confirmation_id } };
+  const responses = await Promise.all([
+    request(app, '/api/orders', checkout),
+    request(app, '/api/orders', checkout)
+  ]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
+  const placed = await responses.find(response => response.status === 201).json();
+  const error = await responses.find(response => response.status === 409).json();
+  assert.match(error.error, /confirmation ID/i);
+  const order = await json(app, `/api/orders/${placed.order_id}`, { token });
+  assert.equal(order.total, preview.total);
+  assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+});
+
+test('a restart preserves the account, cart limits, confirmation and order', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'twiggy-restart-'));
+  const options = { port: 0, dbPath: join(directory, 'twiggy.sqlite'), now: () => 100000 };
+  let app;
+  try {
+    app = await start(options);
+    const token = await testToken(app);
+    await json(app, '/api/cart', { token, body: { dish_id: 'D0001', max_total: 400 } });
+    const preview = await json(app, '/api/orders/preview', { token, body: {} });
+    await app.close();
+    app = undefined;
+
+    app = await start(options);
+    assert.deepEqual(await json(app, '/api/profile', { token }), profile);
+    const denied = await json(app, '/api/cart', {
+      token, body: { dish_id: 'D0001', mode: 'set', quantity: 2 }
+    }, 400);
+    assert.match(denied.error, /budget/i);
+    const order = await json(app, '/api/orders', { token, body: { confirmation_id: preview.confirmation_id } }, 201);
+    await app.close();
+    app = undefined;
+
+    app = await start({ ...options, now: () => 221000 });
+    const restored = await json(app, `/api/orders/${order.order_id}`, { token });
+    assert.equal(restored.status, 'DELIVERED');
+    assert.equal(restored.address, profile.address);
+    assert.equal(restored.total, preview.total);
+  } finally {
+    try { await app?.close(); }
+    finally { await rm(directory, { recursive: true }); }
+  }
+});
+
+test('registered-only mode disables evaluation tokens and still accepts normal sign-in', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:', enableEval: false });
+  t.after(app.close);
+  assert.equal((await json(app, '/api/options')).demo, false);
+  assert.equal((await request(app, '/api/eval/token', { body: profile })).status, 404);
+  const credentials = { email: 'registered@example.test', password: 'a-test-password' };
+  await json(app, '/api/signup', { body: { ...credentials, profile } }, 201);
+  const duplicate = await json(app, '/api/signup', { body: { ...credentials, profile } }, 409);
+  assert.match(duplicate.error, /registered/i);
+  const { token } = await json(app, '/api/login', { body: credentials });
+  assert.equal((await json(app, '/api/profile', { token })).address, profile.address);
+  assert.equal((await request(app, '/api/profile')).status, 401);
+});
+
+test('declining a preview or changing the cart in another client requires a fresh preview', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app);
+  await json(app, '/api/cart', { token, body: { dish_id: 'D0001' } });
+  assert.equal((await chat(app, token, 'checkout')).kind, 'preview');
+  assert.equal((await chat(app, token, 'no')).kind, 'declined');
+  assert.equal((await chat(app, token, 'yes')).kind, 'clarification');
+  assert.equal((await chat(app, token, 'checkout')).kind, 'preview');
+  await json(app, '/api/cart', { token, body: { dish_id: 'D0001', mode: 'set', quantity: 2 } });
+  const stale = await chat(app, token, 'yes');
+  assert.equal(stale.kind, 'error');
+  assert.match(stale.text, /confirmation ID/i);
+  assert.equal((await json(app, '/api/cart', { token })).items[0].quantity, 2);
+  assert.equal((await chat(app, token, 'checkout')).kind, 'preview');
+  const confirmed = await chat(app, token, 'yes');
+  assert.equal(confirmed.kind, 'ordered');
+  assert.equal(confirmed.order.items[0].quantity, 2);
+});
