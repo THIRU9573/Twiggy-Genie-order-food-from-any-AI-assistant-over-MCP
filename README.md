@@ -11,7 +11,7 @@ npm ci
 npm start
 ```
 
-Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported.
+Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported. After an order is delivered, ask “What is my usual?” to get a suggestion from your own order history.
 
 ## Connect an MCP client
 
@@ -22,7 +22,7 @@ $profile = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500}
 $testToken = (Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:3000/api/eval/token' -ContentType 'application/json' -Body ($profile | ConvertTo-Json)).token
 ```
 
-In MCP Inspector or another client that supports custom headers, use **Streamable HTTP**, URL `http://127.0.0.1:3000/mcp`, and header `Authorization: Bearer <token>`. On a deployed instance, use its HTTPS origin. Clients that require OAuth discovery need a compatible bearer-token configuration or an authentication bridge.
+In MCP Inspector or another client that supports custom headers, use **Streamable HTTP**, URL `http://127.0.0.1:3000/mcp`, and header `Authorization: Bearer <token>`. On a deployed instance, use its HTTPS origin. Clients that require OAuth discovery need a compatible bearer-token configuration or an authentication bridge. The [MCP Inspector CLI](https://github.com/modelcontextprotocol/inspector/blob/main/clients/cli/README.md) can also list the tools and call the menu endpoint.
 
 | Tool | Common arguments |
 | --- | --- |
@@ -32,7 +32,8 @@ In MCP Inspector or another client that supports custom headers, use **Streamabl
 | `view_cart` | No arguments |
 | `preview_order` | Optional hard `max_total`, `max_eta`, `diet`, `allergens` |
 | `place_order` | `confirmation_id`, optional `confirm_high_total` after the second approval |
-| `track_order`, `cancel_order` | Optional `order_id` to select a specific order |
+| `track_order` | Optional `order_id` for a specific order, or `usual: true` to find a favorite from delivered orders |
+| `cancel_order` | Optional `order_id` to select a specific order |
 
 For a manual smoke test, view menu `R001`, add one `D0001` with the sample profile, call `preview_order`, verify the cart, and pass the returned `confirmation_id` to `place_order` only after user approval. A cart edit invalidates the ID.
 
@@ -51,9 +52,9 @@ npm test
 npm run eval
 ```
 
-Integration tests use the official MCP SDK client to verify authentication, typed tools, filtering, isolation, confirmation expiry and replay protection, high-total checkout, lifecycle, and multi-turn chat. The browser demo was also exercised from a food suggestion through the cart preview, confirmation, and order status.
+Integration tests use the official MCP SDK client to verify authentication, typed tools, dietary and location filtering, distance-based ETA, isolation, confirmation expiry and replay protection, high-total checkout, lifecycle, multi-turn chat, and live SSE and favorite suggestions. The browser demo was also exercised from a food suggestion through the cart preview, confirmation, and order status.
 
-The eval sends all 40 supplied intents through the chat HTTP endpoint and verifies the resulting cart and order using an independent MCP client. A local run passed **34/40** with **0 observed constraint violations**, **2.67 average Genie tool calls**, **41.1 ms average local latency**, and **$0 model cost**. Local latency varies. The script prints failed cases and exits nonzero when any intent misses its expected outcome.
+The eval sends all 40 supplied intents through the chat HTTP endpoint and verifies the resulting cart and order using an independent MCP client. A local run passed **34/40** with **0 observed constraint violations**, **2.67 average Genie tool calls**, **61.7 ms average local latency**, and **$0 model cost**. Local latency varies. The script prints failed cases and exits nonzero when any intent misses its expected outcome.
 
 Catalog gaps explain the six misses. Pune has no paneer biryani (intent 5), and R007 is listed as “Dosa Junction 7” rather than the requested “Spice House 7” (intent 6). Delhi and Pune have no chicken biryani (15 and 29), and the allergen-filtered catalog has no desserts under the requested price in Mumbai and Hyderabad (20 and 34). Genie reports the unavailable match and asks whether the user wants to try another dish or restaurant. The integration suite checks the high-value confirmation with an available Bengaluru order totaling ₹3,430.
 

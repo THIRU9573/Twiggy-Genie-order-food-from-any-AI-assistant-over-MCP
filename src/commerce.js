@@ -80,7 +80,9 @@ export const tools = {
     input: { confirmation_id: id, confirm_high_total: z.boolean().default(false) }, output: orderFields
   },
   track_order: {
-    description: 'Read an order status. Omit the ID to use your latest order.', input: { order_id: id.optional() }, output: orderFields
+    description: 'Read your latest or specified order. Set usual to look up a favorite dish from your own delivered orders.',
+    input: { order_id: id.optional(), usual: z.boolean().default(false) },
+    output: { ...orderFields, usual_item: cartFields.items.element.optional() }
   },
   cancel_order: {
     description: 'Cancel your latest or specified order before it goes out for delivery.',
@@ -207,6 +209,24 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
     return { ...JSON.parse(row.snapshot), order_id: row.id, placed_at: row.placed,
       status: row.cancelled ? 'CANCELLED' : stages[Math.min(stages.length - 1, Math.floor((now() - row.placed) / stageMs))] };
   }
+  function usualOrder(user) {
+    const rows = db.prepare(`SELECT id, snapshot FROM orders WHERE user_id = ? AND cancelled = 0 AND placed <= ?
+      ORDER BY placed DESC, rowid DESC LIMIT 30`).all(user.id, now() - stageMs * (stages.length - 1));
+    const counts = new Map();
+    for (const row of rows) {
+      for (const item of JSON.parse(row.snapshot).items) {
+        const dish = dishById.get(item.id);
+        const restaurant = dish && restaurantById.get(dish.restaurant_id);
+        if (!restaurant?.is_open || restaurant.city !== user.profile.city || !allowed(dish, user.profile)) continue;
+        const candidate = counts.get(item.id) ?? { count: 0, orderId: row.id, item };
+        candidate.count++;
+        counts.set(item.id, candidate);
+      }
+    }
+    const favorite = [...counts.values()].sort((a, b) => b.count - a.count)[0];
+    if (!favorite) throw new Problem('No available favorites from delivered orders.', 404);
+    return { ...order(user, favorite.orderId), usual_item: favorite.item };
+  }
   const actions = {
     search_restaurants(user, args) {
       const found = restaurants.filter(r => r.city === user.profile.city && (!args.open_only || r.is_open) &&
@@ -285,7 +305,7 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
       if (!result) throw new Problem('Total exceeds ₹2,000. Ask the user to confirm again, then set confirm_high_total to true.', 409);
       return result;
     },
-    track_order: (user, args) => order(user, args.order_id),
+    track_order: (user, args) => args.usual && !args.order_id ? usualOrder(user) : order(user, args.order_id),
     cancel_order(user, args) {
       return transaction(() => {
         const current = order(user, args.order_id);

@@ -123,6 +123,18 @@ export function createGenie() {
         const cart = await call('view_cart');
         return reply('cart', cart.items.length ? `Your cart total is ${money(cart.total)}.` : 'Your cart is empty.');
       }
+      if (/\b(?:my usual|my favou?rite|what do i usually order)\b/.test(value)) {
+        let history;
+        try {
+          history = await call('track_order', { usual: true });
+        } catch (error) {
+          if (error.message !== 'No available favorites from delivered orders.') throw error;
+          return reply('clarification', 'There’s no favorite from a delivered order yet. Which dish or cuisine would you like today?');
+        }
+        const item = history.usual_item;
+        const restaurant = restaurants.find(r => r.id === item.restaurant_id);
+        return reply('suggestion', `You’ve ordered ${item.name} from ${restaurant.name} before. Say “order ${item.name} from ${restaurant.name}” to check today’s price and delivery time.`);
+      }
       if (/^(?:checkout|preview(?: my order)?|place (?:it|the order))$/.test(value)) return await preview();
       const p = parse(message);
       const edit = /\b(?:make (?:it|that)|swap|replace|remove)\b/.test(value);
@@ -169,15 +181,18 @@ export function createGenie() {
       if (explicitRemaining !== undefined && explicitRemaining < quantity) {
         return reply('unavailable', 'There isn’t enough room in that budget. What total would you like to use?');
       }
-      const replacement = edit ? value.split(/\b(?:for|with|to)\b/).slice(1).join(' ') : '';
+      const replacement = edit ? value.split(/\b(?:for|with|to)\b/).slice(1).join(' ').trim() : '';
       const replacementDish = edit ? parse(replacement).dish : undefined;
       if (edit && !replacementDish && replacement && !/^(?:something|anything)\b/.test(replacement)) {
         return reply('unavailable', 'I couldn’t identify that replacement dish in the catalog. What would you like to swap in?');
       }
+      if (edit && value.includes('less spicy') && line.spice_level === 1) {
+        return reply('unavailable', 'That dish is already at the lowest spice level. Would you like a different mild dish?');
+      }
       const query = edit ? replacementDish : p.dish;
       const filters = { query, cuisine: p.cuisine, restaurant: p.restaurant, limit: 20,
         ...current.rules, max_price: explicitRemaining === undefined ? undefined : Math.floor(explicitRemaining / quantity),
-        min_spice: p.min_spice, max_spice: edit && value.includes('less spicy') ? Math.max(1, line.spice_level - 1) : p.max_spice };
+        min_spice: p.min_spice, max_spice: edit && value.includes('less spicy') ? line.spice_level - 1 : p.max_spice };
       const { restaurants: found } = await call('search_restaurants', filters);
       const candidates = found.flatMap(r => r.dishes.filter(d => d.id !== (edit ? line.id : undefined)).map(d => ({ d, r })));
       const softBudget = user.profile.budget - (previous?.total ?? 0) + (edit ? line.price * line.quantity : 0);

@@ -53,6 +53,25 @@ test('Streamable HTTP auth, schemas, closed restaurants and filtering', async t 
     r.dishes.every(d => d.eta_minutes <= 30 && d.price <= 300 && d.spice_level >= 4)));
 });
 
+test('Jain and allergen rules apply to direct cart requests, with ETA based on delivery coordinates', async t => {
+  const restaurant = restaurants.find(r => r.id === 'R001');
+  const near = await session({ coordinates: { lat: restaurant.lat, lng: restaurant.lng } });
+  const farther = await session({ coordinates: { lat: restaurant.lat + 0.08, lng: restaurant.lng } });
+  const jain = await session({ diet: 'jain', allergens: ['gluten'] });
+  const allergy = await session({ diet: 'nonveg', allergens: ['egg'] });
+  for (const account of [near, farther, jain, allergy]) t.after(account.close);
+  const closeCart = await near.use('add_to_cart', { dish_id: 'D0001' });
+  const distantCart = await farther.use('add_to_cart', { dish_id: 'D0001' });
+  assert.equal(closeCart.eta_minutes, closeCart.items[0].prep_minutes + 3);
+  assert.ok(distantCart.eta_minutes > closeCart.eta_minutes);
+  assert.ok((await jain.raw('add_to_cart', { dish_id: 'D0001', diet: 'nonveg' })).isError);
+  assert.ok((await jain.raw('add_to_cart', { dish_id: 'D0003' })).isError);
+  const { dishes } = await near.use('get_menu', { restaurant_id: 'R001' });
+  assert.ok(dishes.length);
+  const { dishes: unrestricted } = await (await request('/api/restaurants/R001/menu', undefined, allergy.token)).json();
+  assert.ok(unrestricted.every(d => !d.allergens.includes('egg')));
+});
+
 test('preview is owner-bound, expires, invalidates on cart change and is single-use', async t => {
   const s = await session();
   const other = await session();
@@ -167,4 +186,51 @@ test('signup, login and multi-turn chat use the same cart as an external client'
   const order = (await chat('yes')).order;
   assert.equal(order.address, profile.address);
   assert.equal(order.items[0].quantity, 2);
+});
+
+test('chat swaps a dish for a genuinely milder choice and waits for both high-total approvals', async t => {
+  const s = await session();
+  t.after(s.close);
+  const chat = async message => {
+    const response = await request('/api/chat', { message }, s.token);
+    const events = (await response.text()).split('\n').filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)));
+    return { ...events.find(event => event.type === 'reply'), events };
+  };
+  await s.use('add_to_cart', { dish_id: 'D0458' });
+  const swap = await chat('swap the paneer for something less spicy');
+  assert.equal(swap.kind, 'preview');
+  assert.notEqual(swap.preview.items[0].id, 'D0458');
+  assert.ok(swap.preview.items[0].spice_level < 3);
+  assert.ok(swap.events.some(event => event.type === 'tool' && event.state === 'done'));
+  assert.ok(swap.events.some(event => event.type === 'delta'));
+  await s.use('add_to_cart', { dish_id: 'D0001', mode: 'replace_cart', quantity: 10 });
+  assert.equal((await chat('checkout')).kind, 'preview');
+  assert.equal((await chat('yes')).kind, 'high_total');
+  assert.ok((await s.raw('track_order')).isError);
+  assert.equal((await chat('yes')).kind, 'ordered');
+});
+
+test('live SSE delivers an order update and Genie recalls a delivered order for its owner', async t => {
+  const s = await session();
+  const other = await session();
+  t.after(s.close);
+  t.after(other.close);
+  await s.use('add_to_cart', { dish_id: 'D0001' });
+  const preview = await s.use('preview_order');
+  const order = await s.use('place_order', { confirmation_id: preview.confirmation_id });
+  assert.equal((await request(`/api/orders/${order.order_id}/live`, undefined, other.token)).status, 404);
+  const live = await request(`/api/orders/${order.order_id}/live`, undefined, s.token);
+  assert.match(live.headers.get('content-type'), /text\/event-stream/);
+  time += 400;
+  const statuses = (await live.text()).split('\n').filter(line => line.startsWith('data: '))
+    .map(line => JSON.parse(line.slice(6)).status);
+  assert.deepEqual(statuses, ['PLACED', 'DELIVERED']);
+  const resp = await request('/api/chat', { message: 'What is my usual?' }, s.token);
+  const reply = (await resp.text()).split('\n').filter(line => line.startsWith('data: '))
+    .map(line => JSON.parse(line.slice(6))).find(event => event.type === 'reply');
+  assert.equal(reply.kind, 'suggestion');
+  assert.match(reply.text, /Mysore Masala Dosa from Chaat Hub 1/);
+  assert.equal((await s.use('view_cart')).items.length, 0);
+  assert.ok((await other.raw('track_order', { usual: true })).isError);
 });
