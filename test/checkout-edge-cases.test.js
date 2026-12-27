@@ -24,8 +24,8 @@ async function json(app, path, options, status = 200) {
   return response.json();
 }
 
-async function testToken(app) {
-  const { token } = await json(app, '/api/eval/token', { body: profile }, 201);
+async function testToken(app, overrides = {}) {
+  const { token } = await json(app, '/api/eval/token', { body: { ...profile, ...overrides } }, 201);
   return token;
 }
 
@@ -124,4 +124,52 @@ test('declining a preview or changing the cart in another client requires a fres
   const confirmed = await chat(app, token, 'yes');
   assert.equal(confirmed.kind, 'ordered');
   assert.equal(confirmed.order.items[0].quantity, 2);
+});
+
+test('short dish queries and broad recommendations work as a conversation', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app);
+  const pizza = await chat(app, token, 'pizza');
+  assert.equal(pizza.kind, 'unavailable');
+  assert.match(pizza.text, /pizza.*catalog/i);
+  assert.equal((await chat(app, token, 'order pizza from Chaat Hub 1')).kind, 'unavailable');
+
+  const affordable = await chat(app, token, 'suggest anything good under 300');
+  assert.equal(affordable.kind, 'recommendations');
+  const prices = [...affordable.text.matchAll(/₹(\d+)/g)].map(match => Number(match[1]));
+  assert.equal(prices.length, 3);
+  assert.ok(prices.every(price => price <= 300));
+  assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+
+  const selected = await chat(app, token, 'order option 1');
+  assert.equal(selected.kind, 'preview');
+  assert.equal(selected.preview.total, prices[0]);
+  assert.equal(selected.preview.items[0].veg_type, 'veg');
+  assert.ok(!selected.preview.items[0].allergens.includes('peanut'));
+  const best = await chat(app, token, 'list best dishes');
+  assert.equal(best.kind, 'recommendations');
+  assert.equal((best.text.match(/^\d+\./gm) ?? []).length, 3);
+  assert.equal((await json(app, '/api/cart', { token })).revision, selected.preview.revision);
+});
+
+test('city recommendations show local catalog entries and keep delivery scoped to the profile', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app);
+  const browser = await chat(app, token, 'anything in hyderabad');
+  assert.equal(browser.kind, 'recommendations');
+  assert.match(browser.text, /options in Hyderabad/);
+  assert.match(browser.text, /delivery city is Bengaluru/);
+  assert.equal((await chat(app, token, 'order option 1')).kind, 'clarification');
+  const catalog = await json(app, '/api/restaurants?city=Hyderabad', { token });
+  assert.ok(catalog.restaurants.length);
+  assert.ok(catalog.restaurants.every(restaurant => restaurant.city === 'Hyderabad'));
+  const foreignDish = catalog.restaurants[0].dishes[0];
+  await json(app, '/api/cart', { token, body: { dish_id: foreignDish.id } }, 400);
+  assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+
+  const localToken = await testToken(app, { city: 'Hyderabad' });
+  assert.equal((await chat(app, localToken, 'anything in hyderabad')).kind, 'recommendations');
+  assert.equal((await chat(app, localToken, 'order option 1')).kind, 'preview');
 });

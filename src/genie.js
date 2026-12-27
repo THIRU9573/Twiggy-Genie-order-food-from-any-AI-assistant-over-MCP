@@ -1,4 +1,4 @@
-import { dishes, normalize, restaurants } from './catalog.js';
+import { cities, dishes, normalize, restaurants } from './catalog.js';
 
 const dishNames = [...new Set(dishes.map(d => normalize(d.name.split(' (')[0])))]
   .sort((a, b) => b.length - a.length);
@@ -7,6 +7,9 @@ const numbers = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 };
 const quantityPattern = '([1-9][0-9]?|one|two|three|four|five|six|ten)';
 const money = total => `₹${total.toLocaleString('en-IN')}`;
 const yesPattern = /^(?:yes(?: please|,? place (?:it|the order))?|confirm(?: order)?|haan|ha|go ahead)[.! ]*$/i;
+const cityPattern = new RegExp(`\\b(?:in|near|around) (${cities.map(normalize).join('|')})\\b`);
+const browsePattern = /\b(?:suggest|recommend|recommendations|list|show me|what(?:'s| is) good|what can i (?:eat|order))\b/;
+const genericChoice = /\b(?:anything|whatever|any (?:food|dish|dishes|meal))\b/;
 const foodRules = [
   ['peanut', 'peanuts?|groundnuts?'], ['tree_nut', 'tree nuts?|cashews?|almonds?|walnuts?|pistachios?'],
   ['dairy', 'dairy|milk|lactose'], ['egg', 'eggs?'], ['gluten', 'gluten|wheat'],
@@ -17,7 +20,7 @@ function exclusions(text) {
   const known = [];
   const unsupported = [];
   for (const match of normalize(text).matchAll(exclusion)) {
-    const clause = (match[1] ?? match[2] ?? match[3]).split(
+    const clause = (match[1] ?? match[2] ?? match[3]).replace(cityPattern, '').split(
       /\b(?:under|within|below|budget|please|i am|i'm|i want|order|arrives|that)\b/
     )[0];
     for (const raw of clause.split(/\s+(?:and|or)\s+|\//)) {
@@ -31,9 +34,10 @@ function exclusions(text) {
 }
 
 function unrecognizedDish(text) {
-  return normalize(text).split(/[,.!?;]|\b(?:under|below|up to|within|budget|no|without|allergic to|avoid|in \d+|that arrives|for)\b/)[0]
-    .replace(/^(?:(?:i (?:want|would like)|order|get me|find me|add|give me|please)\s+)+/, '')
-    .replace(/\b(?:a|an|some|something|anything|whatever|food|meal|breakfast|lunch|dinner|snack|light|mild|spicy|veg|vegetarian|jain|eggetarian|nonveg|quick|fast|please)\b/g, '')
+  return normalize(text).replace(cityPattern, '').split(/[,.!?;]|\b(?:under|below|up to|within|budget|no|without|allergic to|avoid|in \d+|that arrives|for|from)\b/)[0]
+    .replace(browsePattern, '')
+    .replace(/^\s*(?:(?:i (?:want|would like)|order|get me|find me|add|give me|please)(?:\s+|$))+/, '')
+    .replace(/\b(?:a|an|me|any|some|something|anything|whatever|food|dish(?:es)?|options?|meal|breakfast|lunch|dinner|snack|top|best|good|nice|light|mild|spicy|veg|vegetarian|jain|eggetarian|nonveg|quick|fast|please)\b/g, '')
     .replace(/^\s*\d+\s*/, '').trim();
 }
 function parse(text) {
@@ -52,7 +56,8 @@ function parse(text) {
     : /\b(?:veg|vegetarian)\b/.test(value) && !/\bnon veg/.test(value) ? 'veg' : undefined;
   const max_spice = /\b(?:mild|light|less spicy|not spicy|no spice)\b/.test(value) ? 2 : undefined;
   const min_spice = !max_spice && /\bspicy\b/.test(value) ? 4 : undefined;
-  return { dish, cuisine: dish && cuisine === 'Biryani' ? undefined : cuisine, restaurant, unsupported,
+  const city = cities.find(name => [value, value.match(cityPattern)?.[1]].includes(normalize(name)));
+  return { dish, cuisine: dish && cuisine === 'Biryani' ? undefined : cuisine, restaurant, city, unsupported,
     quantity: count ? (numbers[count[1]] ?? Number(count[1])) : undefined,
     max_total: explicitBudget ? Number(explicitBudget[1]) : undefined,
     max_eta: time ? Number(time[1]) : undefined, diet, allergens, min_spice, max_spice };
@@ -110,6 +115,17 @@ export function createGenie() {
         return reply('ordered', `Order placed. The estimated delivery time is ${placed.eta_minutes} minutes.`, { order: placed });
       }
       current.preview = undefined;
+      const options = current.options;
+      current.options = undefined;
+      const selection = value.match(/^(?:order |pick |choose |add )?option (\d+)[.! ]*$/);
+      if (selection) {
+        const choice = options?.entries[Number(selection[1]) - 1];
+        if (!choice) return reply('clarification', 'Which dish should I look up? You can ask me to list options again.');
+        current.rules = options.rules;
+        await call('add_to_cart', { dish_id: choice.d.id, quantity: options.quantity,
+          mode: 'replace_cart', ...current.rules });
+        return await preview();
+      }
       if (/^(?:no|no thanks|stop|don't order)[.! ]*$/.test(value)) return reply('declined', 'Checkout stopped. Your items are still in your cart.');
       if (/\bcancel (?:my |the )?order\b/.test(value)) {
         const order = await call('cancel_order');
@@ -139,14 +155,24 @@ export function createGenie() {
       const p = parse(message);
       const edit = /\b(?:make (?:it|that)|swap|replace|remove)\b/.test(value);
       const append = /^add\b/.test(value);
+      const city = p.city ?? user.profile.city;
+      const otherCity = city !== user.profile.city;
+      const browse = !edit && !append && !/^order\b/.test(value) &&
+        (browsePattern.test(value) || genericChoice.test(value) || Boolean(p.city));
       current.rules.allergens = [...new Set([...(current.rules.allergens ?? []), ...p.allergens, ...p.unsupported])];
       if (p.unsupported.length) {
         return reply('unavailable', `I can’t verify ${p.unsupported.join(', ')} against the catalog’s allergen labels. I can’t recommend or add a dish for that request.`);
       }
       const hasDetail = p.dish || p.cuisine || p.restaurant || p.diet || p.allergens.length ||
-        p.min_spice || p.max_spice || p.max_total || p.max_eta;
-      if (!edit && !p.dish && !p.cuisine && !p.restaurant && hasDetail && unrecognizedDish(message)) {
-        return reply('unavailable', 'I couldn’t identify that dish in the catalog. Which other dish or cuisine would you like?');
+        p.min_spice || p.max_spice || p.max_total || p.max_eta || browse;
+      if (otherCity && !browse) {
+        return reply('unavailable', `Your delivery city is ${user.profile.city}. You can browse dishes in ${city}, but checkout uses your delivery profile.`);
+      }
+      if (!edit && !p.dish && !p.cuisine && value !== normalize(p.city ?? '') &&
+        value !== normalize(p.restaurant ?? '')) {
+        const requested = unrecognizedDish(message);
+        if (requested) return reply('unavailable',
+          `I couldn’t find “${requested}” in the ${city} catalog. Ask me to list the best available dishes.`);
       }
       if (!edit && !hasDetail && !current.clarifying) {
         current.clarifying = true;
@@ -159,25 +185,23 @@ export function createGenie() {
         (value.includes('paneer') && normalize(item.name).includes('paneer')));
       const line = targeted?.length === 1 ? targeted[0] : previous?.items.length === 1 ? previous.items[0] : null;
       if (edit && !line) return reply('clarification', 'Which dish would you like me to change?');
-      if (edit || append) {
-        current.rules = { ...current.rules, ...(p.max_total ? { max_total: p.max_total } : {}),
-          ...(p.max_eta ? { max_eta: p.max_eta } : {}), ...(p.diet ? { diet: p.diet } : {}),
-          allergens: [...new Set([...(current.rules.allergens ?? []), ...p.allergens])] };
-      } else {
-        current.rules = { diet: p.diet ?? current.rules.diet,
-          allergens: [...new Set([...(current.rules.allergens ?? []), ...p.allergens])],
-          max_total: p.max_total, max_eta: p.max_eta };
-      }
+      const editing = edit || append;
+      const rules = {
+        diet: p.diet ?? current.rules.diet, allergens: current.rules.allergens,
+        max_total: p.max_total ?? (editing ? current.rules.max_total : undefined),
+        max_eta: p.max_eta ?? (editing ? current.rules.max_eta : undefined)
+      };
+      if (!browse) current.rules = rules;
       if (edit && /\b(make (?:it|that)|remove)\b/.test(value)) {
         if (!p.quantity && !/\bremove\b/.test(value)) return reply('clarification', 'How many servings would you like?');
         const cart = await call('add_to_cart', { dish_id: line.id, mode: 'set',
-          quantity: /\bremove\b/.test(value) ? 0 : p.quantity, ...current.rules });
+          quantity: /\bremove\b/.test(value) ? 0 : p.quantity, ...rules });
         return cart.items.length ? await preview() : reply('cart', 'Your cart is empty.');
       }
       const quantity = p.quantity ?? line?.quantity ?? 1;
       if (quantity > 50) return reply('clarification', 'How many servings would you like, up to 50 per dish?');
-      const explicitRemaining = current.rules.max_total === undefined ? undefined :
-        current.rules.max_total - (previous?.total ?? 0) + (edit ? line.price * line.quantity : 0);
+      const explicitRemaining = rules.max_total === undefined ? undefined :
+        rules.max_total - (previous?.total ?? 0) + (edit ? line.price * line.quantity : 0);
       if (explicitRemaining !== undefined && explicitRemaining < quantity) {
         return reply('unavailable', 'There isn’t enough room in that budget. What total would you like to use?');
       }
@@ -190,22 +214,40 @@ export function createGenie() {
         return reply('unavailable', 'That dish is already at the lowest spice level. Would you like a different mild dish?');
       }
       const query = edit ? replacementDish : p.dish;
-      const filters = { query, cuisine: p.cuisine, restaurant: p.restaurant, limit: 20,
-        ...current.rules, max_price: explicitRemaining === undefined ? undefined : Math.floor(explicitRemaining / quantity),
+      const filters = { query, cuisine: p.cuisine, restaurant: p.restaurant, city, limit: 20,
+        ...rules, max_price: explicitRemaining === undefined ? undefined : Math.floor(explicitRemaining / quantity),
         min_spice: p.min_spice, max_spice: edit && value.includes('less spicy') ? line.spice_level - 1 : p.max_spice };
       const { restaurants: found } = await call('search_restaurants', filters);
       const candidates = found.flatMap(r => r.dishes.filter(d => d.id !== (edit ? line.id : undefined)).map(d => ({ d, r })));
       const softBudget = user.profile.budget - (previous?.total ?? 0) + (edit ? line.price * line.quantity : 0);
-      candidates.sort((a, b) => Number(b.d.price * quantity <= softBudget) - Number(a.d.price * quantity <= softBudget) ||
+      candidates.sort((a, b) => (!browse || p.max_total !== undefined ?
+        Number(b.d.price * quantity <= softBudget) - Number(a.d.price * quantity <= softBudget) : 0) ||
         b.d.rating - a.d.rating || a.d.price - b.d.price || a.d.eta_minutes - b.d.eta_minutes);
       if (!candidates.length) {
         return reply('unavailable', 'I couldn’t find an available dish that matches those restrictions. Would you like to try a different dish or restaurant?');
       }
+      if (browse) {
+        const distinctNames = new Set();
+        const entries = [];
+        for (const candidate of candidates) {
+          const name = normalize(candidate.d.name.split(' (')[0]);
+          if (distinctNames.has(name)) continue;
+          distinctNames.add(name);
+          entries.push(candidate);
+          if (entries.length === 3) break;
+        }
+        if (!otherCity) current.options = { entries, rules, quantity };
+        const lines = entries.map(({ d, r }, index) =>
+          `${index + 1}. ${d.name} from ${r.name} · ${money(d.price * quantity)} · ★ ${d.rating.toFixed(1)}`);
+        const next = otherCity ? `Your delivery city is ${user.profile.city}, so these are browse-only options.`
+          : 'Reply “order option 1” (or another number) to review it in your cart.';
+        return reply('recommendations', `Here are some options in ${city}:\n${lines.join('\n')}\n\n${next}`);
+      }
       const { d, r } = candidates[0];
-      await call('add_to_cart', { dish_id: d.id, quantity, mode: edit || append ? 'add' : 'replace_cart',
-        replace_dish_id: edit ? line.id : undefined, ...current.rules });
+      await call('add_to_cart', { dish_id: d.id, quantity, mode: editing ? 'add' : 'replace_cart',
+        replace_dish_id: edit ? line.id : undefined, ...rules });
       const result = await preview();
-      const guidance = d.price * quantity > softBudget && current.rules.max_total === undefined
+      const guidance = d.price * quantity > softBudget && rules.max_total === undefined
         ? ` This is above your default ${money(user.profile.budget)} budget.` : '';
       return { ...result, text: `From ${r.name}. ${result.text}${guidance}` };
     } catch (error) {

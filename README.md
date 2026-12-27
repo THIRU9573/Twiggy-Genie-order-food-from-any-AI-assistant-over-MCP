@@ -13,6 +13,8 @@ npm start
 
 Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported. After an order is delivered, ask “What is my usual?” to get a suggestion from your own order history.
 
+Try “suggest anything good under 300” or “list best dishes” to see up to three options without editing the cart. “Order option 1” opens a cart preview. You can browse a supported city by asking “anything in Hyderabad.” Checkout still uses the city on your delivery profile.
+
 ## Connect an MCP client
 
 Create a fresh evaluator account and copy the returned token. This example uses PowerShell.
@@ -26,7 +28,7 @@ In MCP Inspector or another client that supports custom headers, use **Streamabl
 
 | Tool | Common arguments |
 | --- | --- |
-| `search_restaurants` | `query`, `cuisine`, `restaurant`, `diet`, `allergens`, `min_rating`, `max_price`, `max_eta`, `min_spice` |
+| `search_restaurants` | `query`, `city` (browse only), `cuisine`, `restaurant`, `diet`, `allergens`, `min_rating`, `max_price`, `max_eta`, `min_spice` |
 | `get_menu` | `restaurant_id`, optional dietary and search limits |
 | `add_to_cart` | `dish_id`, `quantity`, optional `mode` or `replace_dish_id` |
 | `view_cart` | No arguments |

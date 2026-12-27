@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSa
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
-  allowed, constraints, dishes, dishById, dishView, eta, normalize,
+  allowed, cities, constraints, dishes, dishById, dishView, eta, normalize,
   profileSchema, restaurants, restaurantById
 } from './catalog.js';
 
@@ -53,8 +53,8 @@ const orderFields = {
 };
 export const tools = {
   search_restaurants: {
-    description: 'Find restaurants and matching dishes in your delivery city. Provide food restrictions from the conversation.',
-    input: { ...limits, query: z.string().max(160).optional(), cuisine: z.string().optional(),
+    description: 'Find restaurants and matching dishes. An optional city is for browsing; orders still require the account’s delivery city.',
+    input: { ...limits, city: z.enum(cities).optional(), query: z.string().max(160).optional(), cuisine: z.string().optional(),
       restaurant: z.string().optional(), min_rating: z.number().min(0).max(5).optional(),
       open_only: z.boolean().default(true), limit: z.number().int().min(1).max(20).default(10) },
     output: { restaurants: z.array(restaurantSchema.extend({ dishes: z.array(dishSchema), eta_minutes: z.number() })) }
@@ -229,14 +229,18 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
   }
   const actions = {
     search_restaurants(user, args) {
-      const found = restaurants.filter(r => r.city === user.profile.city && (!args.open_only || r.is_open) &&
+      const city = args.city ?? user.profile.city;
+      const shopper = city === user.profile.city ? user : {
+        ...user, profile: { ...user.profile, city, coordinates: undefined }
+      };
+      const found = restaurants.filter(r => r.city === city && (!args.open_only || r.is_open) &&
         r.rating >= (args.min_rating ?? 0) && (!args.cuisine || normalize(r.cuisine).includes(normalize(args.cuisine))) &&
         (!args.restaurant || normalize(r.name).includes(normalize(args.restaurant))))
         .map(r => {
-          const menu = dishes.filter(d => d.restaurant_id === r.id && matches(d, r, user, args) &&
+          const menu = dishes.filter(d => d.restaurant_id === r.id && matches(d, r, shopper, args) &&
             (!args.query || normalize(r.name).includes(normalize(args.query)) ||
              normalize(d.name).includes(normalize(args.query))))
-            .map(d => dishView(d, r, user.profile)).sort((a, b) => b.rating - a.rating || a.price - b.price);
+            .map(d => dishView(d, r, shopper.profile)).sort((a, b) => b.rating - a.rating || a.price - b.price);
           return { ...r, dishes: menu, eta_minutes: menu.length ? Math.min(...menu.map(d => d.eta_minutes)) : 0 };
         }).filter(r => r.dishes.length).sort((a, b) => b.rating - a.rating || a.eta_minutes - b.eta_minutes);
       return { restaurants: found.slice(0, args.limit) };
