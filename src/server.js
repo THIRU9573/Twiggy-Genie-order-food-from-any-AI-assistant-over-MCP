@@ -1,0 +1,166 @@
+import express from 'express';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import { createCommerce, Problem, tools } from './commerce.js';
+import { allergenNames, cities } from './catalog.js';
+import { createGenie } from './genie.js';
+
+function messageFor(error) {
+  if (error instanceof z.ZodError) return error.issues.map(issue =>
+    [issue.path.join('.'), issue.message].filter(Boolean).join(': ')).join('; ');
+  if (error instanceof Problem) return error.message;
+  console.error(error);
+  return 'An unexpected server error occurred.';
+}
+
+export async function connectMcp(url, token) {
+  const client = new Client({ name: 'twiggy-genie-client', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', url), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } }
+  }));
+  return client;
+}
+
+export async function start({ port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1',
+  enableEval = process.env.ENABLE_EVAL_TOKEN !== '0', ...commerceOptions } = {}) {
+  const commerce = createCommerce(commerceOptions);
+  const genie = createGenie();
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '24kb' }));
+  app.use((req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Referrer-Policy', 'no-referrer');
+    if (req.path.startsWith('/api') || req.path === '/mcp') res.set('Cache-Control', 'no-store');
+    next();
+  });
+  const auth = (req, res, next) => {
+    req.token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+    req.user = commerce.authenticate(req.token);
+    next();
+  };
+  const attempts = new Map();
+  const rateLimit = (req, res, next) => {
+    const minute = Math.floor(Date.now() / 60000);
+    for (const [address, entry] of attempts) if (entry.minute !== minute) attempts.delete(address);
+    const entry = attempts.get(req.ip) ?? { minute, count: 0 };
+    attempts.set(req.ip, entry);
+    if (++entry.count > 120) throw new Problem('Too many requests. Try again in a minute.', 429);
+    next();
+  };
+  app.get('/api/health', (req, res) => res.json({ ok: true }));
+  app.get('/api/options', (req, res) => res.json({ cities, allergens: allergenNames, demo: enableEval }));
+  if (enableEval) app.post('/api/eval/token', rateLimit, (req, res) => res.status(201).json(commerce.evalToken(req.body)));
+  app.post('/api/signup', rateLimit, async (req, res) => res.status(201).json(await commerce.signup(req.body)));
+  app.post('/api/login', rateLimit, async (req, res) => res.json(await commerce.login(req.body)));
+  app.get('/api/profile', auth, (req, res) => res.json(req.user.profile));
+  app.get('/api/restaurants', auth, (req, res) => {
+    const { max_price, max_eta, min_rating, veg, ...query } = req.query;
+    res.json(commerce.call(req.user, 'search_restaurants', {
+      ...query, max_price: max_price === undefined ? undefined : Number(max_price),
+      max_eta: max_eta === undefined ? undefined : Number(max_eta),
+      min_rating: min_rating === undefined ? undefined : Number(min_rating),
+      veg: veg === undefined ? undefined : z.enum(['true', 'false']).parse(veg) === 'true'
+    }));
+  });
+  app.get('/api/restaurants/:id/menu', auth, (req, res) =>
+    res.json(commerce.call(req.user, 'get_menu', { restaurant_id: req.params.id })));
+  app.get('/api/cart', auth, (req, res) => res.json(commerce.call(req.user, 'view_cart', {})));
+  app.post('/api/cart', auth, (req, res) => res.json(commerce.call(req.user, 'add_to_cart', req.body)));
+  app.post('/api/orders/preview', auth, (req, res) => res.json(commerce.call(req.user, 'preview_order', req.body ?? {})));
+  app.post('/api/orders', auth, (req, res) => res.status(201).json(commerce.call(req.user, 'place_order', req.body)));
+  app.get('/api/orders/:id', auth, (req, res) =>
+    res.json(commerce.call(req.user, 'track_order', { order_id: req.params.id })));
+  app.post('/api/orders/:id/cancel', auth, (req, res) =>
+    res.json(commerce.call(req.user, 'cancel_order', { order_id: req.params.id })));
+
+  app.all('/mcp', auth, async (req, res) => {
+    if (req.get('origin') && req.get('origin') !== process.env.MCP_ALLOWED_ORIGIN) {
+      throw new Problem('Origin forbidden.', 403);
+    }
+    const server = new McpServer({ name: 'twiggy-commerce', version: '1.0.0' });
+    for (const [name, spec] of Object.entries(tools)) {
+      server.registerTool(name, { description: spec.description, inputSchema: spec.input, outputSchema: spec.output }, async args => {
+        try {
+          const data = commerce.call(req.user, name, args);
+          return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        } catch (error) {
+          return { isError: true, content: [{ type: 'text', text: messageFor(error) }] };
+        }
+      });
+    }
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => void server.close());
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  });
+
+  let base;
+  app.post('/api/chat', auth, async (req, res) => {
+    const { message } = z.object({ message: z.string().trim().min(1).max(1000) }).parse(req.body);
+    const client = await connectMcp(base, req.token);
+    res.set({ 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    const emit = event => {
+      if (!res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    try {
+      const result = await genie({ user: req.user, message, emit, invoke: async (name, args) => {
+        const output = await client.callTool({ name, arguments: args });
+        if (output.isError) throw new Problem(output.content[0].text);
+        return output.structuredContent;
+      } });
+      for (const match of result.text.matchAll(/\S+\s*/g)) emit({ type: 'delta', text: match[0] });
+      emit({ type: 'reply', ...result });
+    } catch (error) {
+      emit({ type: 'reply', kind: 'error', text: messageFor(error) });
+    } finally {
+      res.end();
+      await client.close();
+    }
+  });
+  app.get('/api/orders/:id/live', auth, (req, res) => {
+    const track = () => commerce.call(req.user, 'track_order', { order_id: req.params.id });
+    let order = track();
+    res.set({ 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    let previous;
+    const write = () => {
+      if (order.status !== previous) res.write(`data: ${JSON.stringify(order)}\n\n`);
+      previous = order.status;
+      if (['DELIVERED', 'CANCELLED'].includes(order.status)) res.end();
+    };
+    const timer = setInterval(() => { order = track(); write(); }, 1000);
+    res.on('close', () => clearInterval(timer));
+    write();
+  });
+  app.use(express.static(fileURLToPath(new URL('../public/', import.meta.url))));
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error instanceof z.ZodError ? 400 : error.status ?? 500;
+    if (status === 401) res.set('WWW-Authenticate', 'Bearer');
+    res.status(status).json({ error: status === 400 && error.type === 'entity.parse.failed' ?
+      'Invalid JSON body.' : messageFor(error) });
+  });
+  const server = await new Promise((resolve, reject) => {
+    const instance = app.listen(port, host, () => resolve(instance));
+    instance.once('error', reject);
+  });
+  base = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${server.address().port}`;
+  return { url: base, close: async () => {
+    await new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+    commerce.close();
+  } };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = await start();
+  console.log(`Twiggy Genie is running at ${server.url}`);
+}

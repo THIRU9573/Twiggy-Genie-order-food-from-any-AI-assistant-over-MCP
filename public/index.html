@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5ef">
+  <title>Twiggy Genie</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/" aria-label="Twiggy Genie home"><span class="brand-mark" aria-hidden="true">✳</span><span>Twiggy<span class="brand-genie"> Genie</span></span></a>
+    <div class="top-actions">
+      <span id="location" class="location" hidden></span>
+      <button id="account" class="outline">Sign in</button>
+    </div>
+  </header>
+  <main class="layout">
+    <section class="chat" aria-label="Chat with Genie">
+      <div class="conversation" id="conversation">
+        <div class="welcome" id="welcome">
+          <span class="hero-mark" aria-hidden="true">✳</span>
+          <h1>What are you<br>craving today<span>?</span></h1>
+          <p>Tell Genie what sounds good, and it’ll find a meal that fits.</p>
+          <div class="suggestions" aria-label="Try a suggestion">
+            <button data-prompt="Something spicy under ₹300 in 30 minutes"><span aria-hidden="true">✷</span> Spicy under ₹300</button>
+            <button data-prompt="Find me a light Jain lunch"><span aria-hidden="true">♧</span> Light Jain lunch</button>
+            <button data-prompt="Find me a dessert under ₹150"><span aria-hidden="true">✧</span> Dessert under ₹150</button>
+          </div>
+        </div>
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+      </div>
+      <div class="compose-area">
+        <form id="composer" class="composer">
+          <label for="prompt" class="sr-only">Message Genie</label>
+          <input id="prompt" autocomplete="off" placeholder="Ask for a dish, cuisine, or craving…" maxlength="1000" required>
+          <button id="send" type="submit" aria-label="Send message">↑</button>
+        </form>
+        <p>Genie will show your order for approval before placing it.</p>
+      </div>
+    </section>
+    <aside class="cart-panel" aria-label="Your cart">
+      <div class="cart-head"><div><h2>Your cart</h2><span id="count">0 items</span></div><span class="cart-icon" aria-hidden="true">▤</span></div>
+      <div id="cart" class="cart-content">
+        <div class="empty"><span aria-hidden="true">♧</span><strong>Your cart is empty</strong><p>Meals you add with Genie will appear here.</p></div>
+      </div>
+      <div class="cart-footer"><div><span>Order total</span><strong id="total">₹0</strong></div><p id="estimate">Delivery time appears after you add a dish.</p></div>
+      <div id="orders" hidden></div>
+    </aside>
+  </main>
+  <dialog id="auth">
+    <div class="dialog-head"><h2 id="auth-heading">Sign in</h2><button id="close-auth" class="outline" aria-label="Close">×</button></div>
+    <form id="auth-form">
+      <div id="credentials">
+        <label>Email<input type="email" name="email" autocomplete="email"></label>
+        <label>Password<input type="password" name="password" minlength="8" autocomplete="current-password"></label>
+      </div>
+      <div id="profile-fields" hidden>
+        <label>Delivery city<select name="city"></select></label>
+        <label id="address-field">Delivery address<input name="address" maxlength="300"></label>
+        <label>Diet<select name="diet"><option value="nonveg">No dietary restriction</option><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select></label>
+        <label>Default budget (₹)<input type="number" name="budget" min="1" max="100000" value="500"></label>
+        <fieldset><legend>Allergens</legend><div id="allergens"></div></fieldset>
+      </div>
+      <p id="auth-error" role="alert"></p>
+      <button class="primary" id="auth-submit">Sign in</button>
+    </form>
+    <div id="auth-actions" class="auth-actions"></div>
+  </dialog>
+</body>
+</html>
