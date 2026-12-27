@@ -38,6 +38,7 @@ h2{margin:0;font-size:21px;letter-spacing:-.035em}.cart-head span,.cart-footer p
 .turn.user{align-items:flex-end}.bubble{max-width:min(100%,590px);margin:0;padding:11px 14px;border-radius:15px;background:#eff3e8;white-space:pre-wrap;overflow-wrap:anywhere}
 .user .bubble{background:var(--green);color:white}.trace{font-size:12px;color:var(--muted);padding-left:5px}.trace ul{margin:5px 0 1px;padding-left:19px}
 .quick{font-size:13px;background:var(--lime);border-color:transparent}
+.quick-actions{display:flex;flex-wrap:wrap;gap:6px}
 #orders{margin-top:18px;border-top:1px solid var(--line);padding-top:13px;font-size:14px}
 dialog{border:1px solid var(--line);border-radius:20px;background:var(--white);color:var(--ink);width:min(430px,calc(100% - 28px));padding:23px}
 dialog::backdrop{background:#17282080}.dialog-head{display:flex;justify-content:space-between;align-items:center}

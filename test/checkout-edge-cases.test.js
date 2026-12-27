@@ -161,6 +161,7 @@ test('city recommendations show local catalog entries and keep delivery scoped t
   assert.equal(browser.kind, 'recommendations');
   assert.match(browser.text, /options in Hyderabad/);
   assert.match(browser.text, /delivery city is Bengaluru/);
+  assert.equal(browser.choices, undefined);
   assert.equal((await chat(app, token, 'order option 1')).kind, 'clarification');
   const catalog = await json(app, '/api/restaurants?city=Hyderabad', { token });
   assert.ok(catalog.restaurants.length);
@@ -172,4 +173,26 @@ test('city recommendations show local catalog entries and keep delivery scoped t
   const localToken = await testToken(app, { city: 'Hyderabad' });
   assert.equal((await chat(app, localToken, 'anything in hyderabad')).kind, 'recommendations');
   assert.equal((await chat(app, localToken, 'order option 1')).kind, 'preview');
+});
+
+test('recommendation shorthand and typo recovery still require an order confirmation', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app, { city: 'Hyderabad' });
+  const variants = [['order option1', 1], ['2', 2], ['pick #3', 3], ['the first one', 1], ['choose option two please', 2]];
+  for (const [message, number] of variants) {
+    const list = await chat(app, token, 'list best dishes');
+    assert.deepEqual(list.choices.map(choice => choice.number), [1, 2, 3]);
+    if (message === 'order option1') {
+      const invalid = await chat(app, token, 'order option9');
+      assert.equal(invalid.kind, 'clarification');
+      assert.deepEqual(invalid.choices, list.choices);
+      assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+    }
+    const preview = await chat(app, token, message);
+    assert.equal(preview.kind, 'preview', message);
+    assert.equal(preview.order, undefined);
+    assert.equal(preview.preview.items[0].name, list.choices[number - 1].dish);
+  }
+  assert.equal((await chat(app, token, 'yes')).kind, 'ordered');
 });

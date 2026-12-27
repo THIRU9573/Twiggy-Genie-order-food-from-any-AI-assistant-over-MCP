@@ -13,7 +13,7 @@ npm start
 
 Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported. After an order is delivered, ask “What is my usual?” to get a suggestion from your own order history.
 
-Try “suggest anything good under 300” or “list best dishes” to see up to three options without editing the cart. “Order option 1” opens a cart preview. You can browse a supported city by asking “anything in Hyderabad.” Checkout still uses the city on your delivery profile.
+Try “suggest anything good under 300” or “list best dishes” to see up to three options without editing the cart. Click a preview button or reply with the option number to see it in the cart before confirming. You can browse a supported city by asking “anything in Hyderabad.” Checkout still uses the city on your delivery profile.
 
 ## Connect an MCP client
 

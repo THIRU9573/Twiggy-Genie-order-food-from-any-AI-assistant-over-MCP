@@ -105,7 +105,7 @@ async function send(message) {
   ui.message.value = '';
   ui.send.disabled = true;
   ui.welcome.hidden = true;
-  ui.messages.querySelectorAll('.quick').forEach(button => button.remove());
+  ui.messages.querySelectorAll('.quick-actions, .quick').forEach(action => action.remove());
   turn(message, 'user');
   const { node, bubble } = turn('Working on it…', 'genie');
   const trace = element('details', undefined, 'trace');
@@ -128,6 +128,16 @@ async function send(message) {
       if (event.type === 'delta') { streamed += event.text; bubble.textContent = streamed; }
       if (event.type === 'reply') {
         bubble.textContent = event.text;
+        if (event.choices?.length) {
+          const actions = element('div', undefined, 'quick-actions');
+          for (const choice of event.choices) {
+            const button = element('button', `Preview option ${choice.number}`, 'quick');
+            button.setAttribute('aria-label', `Preview option ${choice.number}: ${choice.dish}`);
+            button.addEventListener('click', () => send(`order option ${choice.number}`));
+            actions.append(button);
+          }
+          node.append(actions);
+        }
         if (['preview', 'high_total'].includes(event.kind)) {
           const button = element('button', event.kind === 'high_total' ? 'Yes, approve this total' : 'Yes, confirm', 'quick');
           button.addEventListener('click', () => send('yes'));

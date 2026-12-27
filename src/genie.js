@@ -4,12 +4,21 @@ const dishNames = [...new Set(dishes.map(d => normalize(d.name.split(' (')[0])))
   .sort((a, b) => b.length - a.length);
 const cuisines = [...new Set(restaurants.map(r => r.cuisine))];
 const numbers = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 };
+const ordinals = { first: 1, second: 2, third: 3 };
 const quantityPattern = '([1-9][0-9]?|one|two|three|four|five|six|ten)';
 const money = total => `₹${total.toLocaleString('en-IN')}`;
 const yesPattern = /^(?:yes(?: please|,? place (?:it|the order))?|confirm(?: order)?|haan|ha|go ahead)[.! ]*$/i;
 const cityPattern = new RegExp(`\\b(?:in|near|around) (${cities.map(normalize).join('|')})\\b`);
 const browsePattern = /\b(?:suggest|recommend|recommendations|list|show me|what(?:'s| is) good|what can i (?:eat|order))\b/;
 const genericChoice = /\b(?:anything|whatever|any (?:food|dish|dishes|meal))\b/;
+const numberedChoice = /^(?:please\s+)?(?:(?:order|pick|choose|select|add|go with)\s+)?(?:option\s*)?(?:#\s*)?(\d+|one|two|three|four|five|six|ten)(?:\s+please)?[.!?]*$/;
+const ordinalChoice = /^(?:please\s+)?(?:(?:order|pick|choose|select|add|go with)\s+)?(?:the\s+)?(first|second|third)(?:\s+(?:one|option))?(?:\s+please)?[.!?]*$/;
+function optionNumber(message) {
+  const number = message.match(numberedChoice)?.[1];
+  if (number !== undefined) return Object.hasOwn(numbers, number) ? numbers[number] : Number(number);
+  return ordinals[message.match(ordinalChoice)?.[1]];
+}
+const choiceButtons = entries => entries.map(({ d }, index) => ({ number: index + 1, dish: d.name }));
 const foodRules = [
   ['peanut', 'peanuts?|groundnuts?'], ['tree_nut', 'tree nuts?|cashews?|almonds?|walnuts?|pistachios?'],
   ['dairy', 'dairy|milk|lactose'], ['egg', 'eggs?'], ['gluten', 'gluten|wheat'],
@@ -117,10 +126,15 @@ export function createGenie() {
       current.preview = undefined;
       const options = current.options;
       current.options = undefined;
-      const selection = value.match(/^(?:order |pick |choose |add )?option (\d+)[.! ]*$/);
-      if (selection) {
-        const choice = options?.entries[Number(selection[1]) - 1];
-        if (!choice) return reply('clarification', 'Which dish should I look up? You can ask me to list options again.');
+      const selection = optionNumber(value);
+      if (selection !== undefined) {
+        if (!options) return reply('clarification', 'There’s no active list to choose from. Ask me to list the best dishes.');
+        const choice = options.entries[selection - 1];
+        if (!choice) {
+          current.options = options;
+          return reply('clarification', `Please pick an option from 1 to ${options.entries.length}.`,
+            { choices: choiceButtons(options.entries) });
+        }
         current.rules = options.rules;
         await call('add_to_cart', { dish_id: choice.d.id, quantity: options.quantity,
           mode: 'replace_cart', ...current.rules });
@@ -240,8 +254,9 @@ export function createGenie() {
         const lines = entries.map(({ d, r }, index) =>
           `${index + 1}. ${d.name} from ${r.name} · ${money(d.price * quantity)} · ★ ${d.rating.toFixed(1)}`);
         const next = otherCity ? `Your delivery city is ${user.profile.city}, so these are browse-only options.`
-          : 'Reply “order option 1” (or another number) to review it in your cart.';
-        return reply('recommendations', `Here are some options in ${city}:\n${lines.join('\n')}\n\n${next}`);
+          : 'Choose an option below or reply with its number to preview it in your cart.';
+        return reply('recommendations', `Here are some options in ${city}:\n${lines.join('\n')}\n\n${next}`,
+          otherCity ? {} : { choices: choiceButtons(entries) });
       }
       const { d, r } = candidates[0];
       await call('add_to_cart', { dish_id: d.id, quantity, mode: editing ? 'add' : 'replace_cart',
