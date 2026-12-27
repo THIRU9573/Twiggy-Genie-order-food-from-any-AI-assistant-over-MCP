@@ -6,14 +6,33 @@ Twiggy Genie is a simulated food-delivery app with a commerce API, a Streamable 
 
 Use Node.js 22.13 or newer.
 
-```sh
+```powershell
+Copy-Item .env.example .env
 npm ci
 npm start
 ```
 
+On macOS or Linux, use `cp .env.example .env` for the first command. `npm start` loads `.env` automatically. Environment variables supplied by your shell or hosting provider take precedence.
+
 Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported. After an order is delivered, ask “What is my usual?” to get a suggestion from your own order history.
 
 Try “suggest anything good under 300” or “list best dishes” to see up to three options without editing the cart. Click a preview button or reply with the option number to see it in the cart before confirming. You can browse a supported city by asking “anything in Hyderabad.” Checkout still uses the city on your delivery profile.
+
+## Configuration and test access
+
+| Variable | Local default | Purpose |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | Network interface for the local Node server |
+| `PORT` | `3000` | HTTP listener port |
+| `DB_PATH` | `.local/twiggy.sqlite` | SQLite file location |
+| `ENABLE_EVAL_TOKEN` | `1` | Set to `0` to disable demo accounts and evaluation tokens |
+| `MCP_ALLOWED_ORIGIN` | Unset | Exact allowed origin for browser requests sent directly to MCP |
+
+The tracked [`.env.example`](.env.example) contains development defaults. Put any credentials in a local `.env` or your host’s environment settings. The application requires no LLM keys. The demo and MCP bearer tokens are generated at runtime.
+
+- **Demo access:** Choose **Sign in → Try demo**, then select a city and dietary preferences. No email or password is needed.
+- **Test sign-up and login:** Create an account with an address and a test email you control, and choose a password of at least eight characters. Sign out, then use the same credentials to sign back in. There are no shared login credentials.
+- **MCP test access:** Generate a fresh evaluator bearer token using the command below when demo mode is enabled.
 
 ## Connect an MCP client
 
@@ -59,6 +78,20 @@ Integration tests use the official MCP SDK client to verify authentication, type
 The eval sends all 40 supplied intents through the chat HTTP endpoint and verifies the resulting cart and order using an independent MCP client. A local run passed **34/40** with **0 observed constraint violations**, **2.67 average Genie tool calls**, **61.7 ms average local latency**, and **$0 model cost**. Local latency varies. The script prints failed cases and exits nonzero when any intent misses its expected outcome.
 
 Catalog gaps explain the six misses. Pune has no paneer biryani (intent 5), and R007 is listed as “Dosa Junction 7” rather than the requested “Spice House 7” (intent 6). Delhi and Pune have no chicken biryani (15 and 29), and the allergen-filtered catalog has no desserts under the requested price in Mumbai and Hyderabad (20 and 34). Genie reports the unavailable match and asks whether the user wants to try another dish or restaurant. The integration suite checks the high-value confirmation with an available Bengaluru order totaling ₹3,430.
+
+## Feature status
+
+| Scope | Status |
+| --- | --- |
+| M1–M3 | Account and profile, commerce API, and eight authenticated MCP tools implemented and tested locally |
+| M4–M5 | Multi-turn ordering, approval, diet and allergen checks, budget limits, and injection handling tested locally |
+| M6 | All 40 supplied scenarios evaluated, with 34 matching the expected outcomes |
+| G1–G3 | Streaming tool trace, delivered-order preferences, and live status updates implemented and tested locally |
+| Public deployment | Pending. The current backend requires a persistent, writable SQLite volume and a single application instance |
+
+## AI usage log
+
+Codex assisted with implementing the app, diagnosing chat and checkout bugs, adding tests, and writing documentation. Genie itself uses a deterministic parser over the supplied catalog. The test and evaluation commands above reproduce the reported checks.
 
 ## Deployment
 

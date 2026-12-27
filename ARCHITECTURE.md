@@ -10,3 +10,37 @@ The browser streams chat events from Express. The chat planner opens a real MCP 
 - **Simulator.** Elapsed time advances orders from placed to delivered, 30 seconds per stage. Since status is derived from the stored timestamp, it survives process restarts. Cancellation is available before the order goes out for delivery. The SSE tracking stream pushes status changes into the browser.
 - **Preference memory.** Genie asks the MCP order tool for a favorite when the user asks for their usual. The service counts repeated dishes across up to 30 delivered orders for that user, skips closed restaurants and dietary conflicts, and breaks ties in favor of more recent orders. A suggestion leaves the cart untouched.
 - **Planner.** A local intent parser recognizes catalog dish names and common ordering expressions, extracts dietary, budget, spice, time, and quantity constraints, and ranks matching results. Ambiguous requests get one follow-up question. The pending preview and chat edit context live in memory and reset on process restart. Authentication, carts, and past orders remain in SQLite.
+
+## Request flow
+
+```mermaid
+flowchart LR
+    Web[Genie web app] -->|Chat and order SSE| Express[Express HTTP server]
+    Client[External MCP client] -->|Bearer token and Streamable HTTP| Express
+    Express --> REST[Commerce API]
+    Express --> Planner[Genie planner]
+    Express --> MCP[MCP tool handlers]
+    Planner --> MCP
+    REST --> Commerce[Commerce service]
+    MCP --> Commerce
+    Commerce --> Catalog[Restaurant and dish JSON]
+    Commerce --> DB[(SQLite)]
+```
+
+## Data model
+
+Each account owns its sessions, cart, previews, and orders. The catalog is read-only.
+
+| Store | Key fields and relationships |
+| --- | --- |
+| `users` | User ID, optional email, salted password hash, and profile with delivery city, address, diet, allergens, and budget |
+| `sessions` | Hash of the bearer token, user ID, and expiry |
+| `carts` | One row per user, with dish IDs, quantities, cart limits, and revision |
+| `previews` | Confirmation ID, user ID, cart revision, expiry, and high-total challenge state |
+| `orders` | Order ID, user ID, placement timestamp, cart and delivery snapshot, and cancellation flag |
+
+## Trade-offs
+
+- SQLite makes local setup and atomic checkout simple. A long-running deployment needs a persistent disk and one app instance. A serverless deployment needs shared storage for commerce data and pending chat confirmations.
+- The deterministic planner keeps model cost at zero and avoids treating restaurant copy as instructions. It supports fewer phrasings than a general-purpose language model.
+- The simulator derives status from elapsed time. This makes tests repeatable and avoids a background worker. It does not model live restaurant or courier activity.
